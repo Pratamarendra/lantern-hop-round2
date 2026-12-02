@@ -20,7 +20,7 @@ Then play with Space / click / tap to jump.
 
 ## The video
 
-The video about this game was posted on X: (post URL to be added)
+The video about this game was posted on X: https://x.com/Haena0o/status/2128096355679896044
 
 ## Referral
 
