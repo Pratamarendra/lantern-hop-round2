@@ -1,92 +1,183 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Lantern Hop — one prompt, one game</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Lantern Hop</title>
 <style>
-  * { margin:0; padding:0; box-sizing:border-box; }
-  body { background:#0b1026; font-family: 'Segoe UI', system-ui, sans-serif; display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100vh; color:#fff; }
-  h1 { font-size:22px; letter-spacing:2px; margin:10px 0 2px; color:#ffb347; }
-  p.sub { font-size:13px; color:#9aa3c7; margin-bottom:10px; }
-  #wrap { position:relative; }
-  canvas { display:block; border-radius:12px; box-shadow:0 0 40px rgba(255,179,71,.25); background:#141a3a; }
-  #hud { position:absolute; top:10px; left:12px; font-size:18px; font-weight:700; text-shadow:0 2px 6px #000; }
-  #hud span { color:#ffb347; }
-  #help { margin-top:10px; font-size:13px; color:#9aa3c7; }
-  button { margin-top:8px; background:#c41c83; color:#fff; border:none; padding:10px 22px; border-radius:999px; font-size:15px; font-weight:700; cursor:pointer; }
+  html, body { margin: 0; padding: 0; height: 100%; background: #0b1026; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; width: min(100vw, 56.25vh); height: min(100vh, 177.78vw); touch-action: none; }
 </style>
 </head>
 <body>
-<h1>🏮 LANTERN HOP</h1>
-<p class="sub">One prompt. One game. Built by my AI agent.</p>
-<div id="wrap">
-  <canvas id="game" width="720" height="420"></canvas>
-  <div id="hud">SCORE <span id="score">0</span>m &nbsp;✦ <span id="stars">0</span></div>
-</div>
-<p id="help">Press SPACE / tap to jump — dodge the rain puddles, catch the stars.</p>
-<button onclick="startGame()">▶ PLAY AGAIN</button>
+<canvas id="game" width="540" height="960"></canvas>
 <script>
-const c = document.getElementById('game'), ctx = c.getContext('2d');
-let player, obstacles, stars, score, starCount, speed, running, auto, frame;
-const GROUND = 360;
-function reset(){
-  player = {x:90, y:GROUND-48, vy:0, jumping:false};
-  obstacles=[]; stars=[]; score=0; starCount=0; speed=5; running=true; frame=0;
-  document.getElementById('score').textContent='0';
-  document.getElementById('stars').textContent='0';
+"use strict";
+const cv = document.getElementById("game");
+const ctx = cv.getContext("2d");
+const W = 540, H = 960, GROUND = 860;
+
+// Lantern: a small glowing paper lantern that hops.
+const lantern = { x: 120, y: GROUND - 46, r: 26, vy: 0, onGround: true, tilt: 0 };
+const GRAVITY = 0.7, JUMP = -15.5;
+
+let puddles = [];   // {x, w}
+let stars = [];     // {x, y, taken}
+let rain = [];      // {x, y, len, speed}
+let distance = 0, starCount = 0, speed = 4.2;
+let state = "ready"; // ready | playing | over
+let frame = 0, spawnIn = 0, starIn = 0;
+
+for (let i = 0; i < 70; i++) rain.push({ x: Math.random() * W, y: Math.random() * H, len: 12 + Math.random() * 14, speed: 9 + Math.random() * 6 });
+
+function jump() {
+  if (state === "ready") { state = "playing"; return; }
+  if (state === "over") { reset(); return; }
+  if (lantern.onGround) { lantern.vy = JUMP; lantern.onGround = false; }
 }
-function jump(){ if(!player.jumping){ player.vy=-13; player.jumping=true; } }
-document.addEventListener('keydown', e=>{ if(e.code==='Space'){ e.preventDefault(); jump(); }});
-c.addEventListener('click', jump);
-function drawLantern(x,y){
-  ctx.save(); ctx.translate(x,y);
-  ctx.fillStyle='rgba(255,179,71,.35)'; ctx.beginPath(); ctx.arc(0,-24,42,0,Math.PI*2); ctx.fill();
-  ctx.fillStyle='#ffb347'; ctx.beginPath(); ctx.ellipse(0,-24,22,28,0,0,Math.PI*2); ctx.fill();
-  ctx.fillStyle='#c41c83'; ctx.fillRect(-22,-52,44,8); ctx.fillRect(-22,2,44,8);
-  ctx.fillStyle='#191419'; ctx.fillRect(-8,-32,16,16);
-  ctx.fillStyle='#fff'; ctx.fillRect(-5,-29,4,4); ctx.fillRect(3,-29,4,4);
-  ctx.strokeStyle='#ffb347'; ctx.lineWidth=3; ctx.beginPath(); ctx.moveTo(0,-52); ctx.quadraticCurveTo(14,-62,0,-70); ctx.stroke();
+
+function reset() {
+  puddles = []; stars = []; distance = 0; starCount = 0; speed = 4.2;
+  lantern.y = GROUND - 46; lantern.vy = 0; lantern.onGround = true;
+  state = "playing"; frame = 0; spawnIn = 40; starIn = 90;
+}
+
+// Auto-play bot: jump when the nearest puddle gets close while we are on the ground.
+// The lookahead grows with speed so the hop still clears at full pace.
+function bot() {
+  if (!lantern.onGround) return;
+  const lookahead = 150 + speed * 6;
+  for (const p of puddles) {
+    const gap = p.x - lantern.x;
+    if (gap > 0 && gap < lookahead) { jump(); return; }
+  }
+}
+
+function step() {
+  frame++;
+  if (state !== "playing") return;
+  distance += speed * 0.06;
+  speed = Math.min(7.5, 4.2 + distance * 0.004);
+
+  lantern.vy += GRAVITY;
+  lantern.y += lantern.vy;
+  lantern.tilt = Math.max(-0.25, Math.min(0.25, lantern.vy * 0.012));
+  if (lantern.y >= GROUND - 46) { lantern.y = GROUND - 46; lantern.vy = 0; lantern.onGround = true; }
+
+  if (--spawnIn <= 0) {
+    puddles.push({ x: W + 40, w: 46 + Math.random() * 46 });
+    spawnIn = 95 + Math.random() * 55;
+  }
+  if (--starIn <= 0) {
+    stars.push({ x: W + 30, y: 300 + Math.random() * 420, taken: false });
+    starIn = 130 + Math.random() * 90;
+  }
+
+  for (const p of puddles) p.x -= speed;
+  puddles = puddles.filter(p => p.x + p.w > -20);
+  for (const s of stars) s.x -= speed;
+  stars = stars.filter(s => s.x > -20 && !s.taken);
+
+  for (const p of puddles) {
+    if (lantern.x + 18 > p.x && lantern.x - 18 < p.x + p.w && lantern.y + 40 > GROUND - 14) {
+      state = "over";
+    }
+  }
+  for (const s of stars) {
+    if (!s.taken && Math.hypot(s.x - lantern.x, s.y - (lantern.y + 6)) < 42) { s.taken = true; starCount++; }
+  }
+
+  bot();
+}
+
+function draw() {
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, "#0b1026"); sky.addColorStop(0.6, "#1b2a52"); sky.addColorStop(1, "#0b1026");
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+
+  // Moon.
+  ctx.save();
+  ctx.shadowColor = "#ffe9a8"; ctx.shadowBlur = 60;
+  ctx.fillStyle = "#ffedb0"; ctx.beginPath(); ctx.arc(440, 110, 44, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
+
+  // Rain.
+  ctx.strokeStyle = "rgba(170, 200, 255, 0.35)"; ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (const r of rain) { ctx.moveTo(r.x, r.y); ctx.lineTo(r.x - 3, r.y + r.len); }
+  ctx.stroke();
+  for (const r of rain) { r.y += r.speed; r.x -= 1; if (r.y > H) { r.y = -20; r.x = Math.random() * W; } }
+
+  // Wet street.
+  ctx.fillStyle = "#141a33"; ctx.fillRect(0, GROUND, W, H - GROUND);
+  ctx.fillStyle = "rgba(120, 160, 255, 0.18)"; ctx.fillRect(0, GROUND, W, 4);
+
+  // Stars.
+  for (const s of stars) {
+    ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(frame * 0.02);
+    ctx.fillStyle = "#ffd94d"; ctx.shadowColor = "#ffd94d"; ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.moveTo(0, -12); ctx.lineTo(3.5, -3.5); ctx.lineTo(12, 0); ctx.lineTo(3.5, 3.5);
+    ctx.lineTo(0, 12); ctx.lineTo(-3.5, 3.5); ctx.lineTo(-12, 0); ctx.lineTo(-3.5, -3.5);
+    ctx.closePath(); ctx.fill(); ctx.restore();
+  }
+
+  // Puddles.
+  for (const p of puddles) {
+    ctx.fillStyle = "#2b4a7a";
+    ctx.beginPath(); ctx.ellipse(p.x + p.w / 2, GROUND + 8, p.w / 2, 9, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(160, 200, 255, 0.35)";
+    ctx.beginPath(); ctx.ellipse(p.x + p.w / 2 - 6, GROUND + 5, p.w / 4, 4, 0, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Lantern (glowing body, hanging tassel, little handle).
+  ctx.save(); ctx.translate(lantern.x, lantern.y + 6); ctx.rotate(lantern.tilt);
+  ctx.shadowColor = "#ffb347"; ctx.shadowBlur = 34;
+  const body = ctx.createLinearGradient(0, -26, 0, 26);
+  body.addColorStop(0, "#ffd27a"); body.addColorStop(1, "#ff8f3d");
+  ctx.fillStyle = body;
+  ctx.beginPath(); ctx.ellipse(0, 0, 24, 27, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0; ctx.strokeStyle = "rgba(120, 50, 0, 0.55)"; ctx.lineWidth = 2;
+  for (const dy of [-13, 0, 13]) { ctx.beginPath(); ctx.ellipse(0, dy, 24, 4, 0, 0, Math.PI); ctx.stroke(); }
+  ctx.fillStyle = "#7a3b00"; ctx.fillRect(-7, -32, 14, 7);
+  ctx.strokeStyle = "#ffb347"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, 27); ctx.lineTo(0, 40); ctx.stroke();
+  ctx.fillStyle = "#ff5a5a"; ctx.fillRect(-4, 40, 8, 10);
+  ctx.restore();
+
+  // HUD.
+  ctx.fillStyle = "#ffffff"; ctx.font = "bold 30px sans-serif"; ctx.textAlign = "left";
+  ctx.fillText(Math.floor(distance) + " m", 22, 52);
+  ctx.font = "bold 24px sans-serif"; ctx.fillStyle = "#ffd94d";
+  ctx.fillText("★ " + starCount, 22, 88);
+  ctx.fillStyle = "rgba(255,255,255,0.75)"; ctx.font = "16px sans-serif";
+  ctx.fillText("auto-play bot, no hands", 22, 120);
+
+  if (state === "ready") {
+    ctx.fillStyle = "rgba(0,0,0,0.45)"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.font = "bold 44px sans-serif";
+    ctx.fillText("LANTERN HOP", W / 2, 420);
+    ctx.font = "20px sans-serif"; ctx.fillStyle = "#ffd94d";
+    ctx.fillText("tap / space to jump — dodge the puddles", W / 2, 470);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText("the bot plays itself. watch it hop.", W / 2, 505);
+  }
+  if (state === "over") {
+    ctx.fillStyle = "rgba(0,0,0,0.5)"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.font = "bold 40px sans-serif";
+    ctx.fillText("SPLASH!", W / 2, 420);
+    ctx.font = "22px sans-serif";
+    ctx.fillText(Math.floor(distance) + " m  ·  " + starCount + " stars", W / 2, 470);
+    ctx.fillStyle = "#ffd94d";
+    ctx.fillText("tap to hop again", W / 2, 515);
+  }
 }
-function loop(){
-  if(!running) return;
-  frame++; ctx.clearRect(0,0,720,420);
-  // sky + moon + rain
-  let g=ctx.createLinearGradient(0,0,0,420); g.addColorStop(0,'#141a3a'); g.addColorStop(1,'#2a1a4a');
-  ctx.fillStyle=g; ctx.fillRect(0,0,720,420);
-  ctx.fillStyle='#ffe9a8'; ctx.beginPath(); ctx.arc(620,70,34,0,Math.PI*2); ctx.fill();
-  ctx.fillStyle='#141a3a'; ctx.beginPath(); ctx.arc(632,62,30,0,Math.PI*2); ctx.fill();
-  ctx.strokeStyle='rgba(170,200,255,.35)'; ctx.lineWidth=1;
-  for(let i=0;i<40;i++){ let x=(i*97+frame*6)%720, y=(i*53+frame*9)%360; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x-4,y+12); ctx.stroke(); }
-  // ground
-  ctx.fillStyle='#0a0e24'; ctx.fillRect(0,GROUND,720,60);
-  ctx.fillStyle='#3a4a8a'; ctx.fillRect(0,GROUND,720,4);
-  // spawn
-  if(frame%70===0) obstacles.push({x:720, w:26+Math.random()*20, h:34+Math.random()*22});
-  if(frame%90===0) stars.push({x:720, y:GROUND-90-Math.random()*70});
-  // obstacles
-  speed = 5 + score/600;
-  for(let o of obstacles){ o.x-=speed; ctx.fillStyle='#4db8ff'; ctx.beginPath(); ctx.ellipse(o.x+o.w/2, GROUND, o.w, o.h*0.35, 0, Math.PI, 0); ctx.fill(); ctx.fillStyle='#7fd4ff'; ctx.beginPath(); ctx.ellipse(o.x+o.w/2, GROUND-4, o.w*0.7, 8, 0, Math.PI, 0); ctx.fill(); }
-  obstacles = obstacles.filter(o=>o.x>-40);
-  // stars
-  for(let s of stars){ s.x-=speed; ctx.fillStyle='#ffe066'; ctx.font='26px sans-serif'; ctx.fillText('✦', s.x, s.y); }
-  stars = stars.filter(s=>s.x>-20);
-  // player physics
-  player.vy += 0.7; player.y += player.vy;
-  if(player.y >= GROUND-48){ player.y=GROUND-48; player.vy=0; player.jumping=false; }
-  // auto-play bot for demo: jump when obstacle near
-  let near = obstacles.find(o=>o.x>player.x && o.x-player.x<110);
-  if(near && !player.jumping) jump();
-  // collisions
-  for(let o of obstacles){ if(player.x+20>o.x && player.x-20<o.x+o.w && player.y+48>GROUND-o.h*0.3){ running=false; ctx.fillStyle='rgba(0,0,0,.6)'; ctx.fillRect(0,0,720,420); ctx.fillStyle='#fff'; ctx.font='bold 32px sans-serif'; ctx.textAlign='center'; ctx.fillText('GAME OVER — '+Math.floor(score)+'m',360,200); ctx.font='18px sans-serif'; ctx.fillText('Press PLAY AGAIN',360,240); ctx.textAlign='left'; return; } }
-  for(let s of stars){ if(Math.abs(s.x-player.x)<30 && Math.abs(s.y-(player.y-24))<40){ starCount++; document.getElementById('stars').textContent=starCount; s.x=-999; } }
-  score += 0.25; document.getElementById('score').textContent=Math.floor(score);
-  drawLantern(player.x, player.y+24);
-  requestAnimationFrame(loop);
-}
-function startGame(){ reset(); loop(); }
-reset(); loop();
+
+function loop() { step(); draw(); requestAnimationFrame(loop); }
+cv.addEventListener("pointerdown", jump);
+window.addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); jump(); } });
+loop();
 </script>
 </body>
 </html>
